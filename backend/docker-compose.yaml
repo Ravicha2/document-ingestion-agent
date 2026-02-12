@@ -1,0 +1,184 @@
+services:
+  app:
+    build: .
+    container_name: app_api
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./uploads:/app/uploads # for saving file
+
+    environment:
+      - APP_ROLE=api
+      - API_PORT=3000
+
+      - DATABASE_URL=postgresql://inngest:password@db:5432/inngest                    # Inngest log DB
+      - VECTOR_DATABASE_URL=postgresql://rag_user:rag_password@vector_db:5432/rag_db  # App vector DB
+      - GRAPH_DATABASE_URL=postgresql://age_user:password@age_db:5432/age_db          # AGE DB
+
+      - INNGEST_DEV=0                               # strict Auth: 0, Dev mode: 1
+      - INNGEST_BASE_URL=${INNGEST_BASE_URL}        # connect to local Inngest
+      - INNGEST_EVENT_KEY=${INNGEST_EVENT_KEY}      # password
+      - INNGEST_SIGNING_KEY=${INNGEST_SIGNING_KEY}  # symmetric encryption
+
+    depends_on:
+      - inngest
+      - app_ai
+
+  app_ai:
+    build: .
+    container_name: app_worker
+    ports:
+      - "3001:3001"
+    volumes:
+      - ./uploads:/app/uploads                      # getting file for ingestion
+    
+    environment:
+      - APP_ROLE=worker
+      - WORKER_PORT=3001
+
+      - INNGEST_DEV=0                               # strict Auth: 0, Dev mode: 1
+      - INNGEST_BASE_URL=${INNGEST_BASE_URL}
+      - INNGEST_EVENT_KEY=${INNGEST_EVENT_KEY}
+      - INNGEST_SIGNING_KEY=${INNGEST_SIGNING_KEY}
+
+      - DATABASE_URL=postgresql://inngest:password@db:5432/inngest                    # Inngest log DB
+      - VECTOR_DATABASE_URL=postgresql://rag_user:rag_password@vector_db:5432/rag_db  # App vector DB
+      - GRAPH_DATABASE_URL=postgresql://age_user:password@age_db:5432/age_db          # AGE DB
+      
+      - AZURE_OPENAI_API_KEY=${AZURE_OPENAI_API_KEY}
+      - AZURE_OPENAI_API_INSTANCE_NAME=${AZURE_OPENAI_API_INSTANCE_NAME}
+      - AZURE_OPENAI_API_DEPLOYMENT_NAME=${AZURE_OPENAI_API_DEPLOYMENT_NAME}
+      - AZURE_OPENAI_API_EMBEDDING_DEPLOYMENT_NAME=${AZURE_OPENAI_API_EMBEDDING_DEPLOYMENT_NAME}
+      - AZURE_OPENAI_API_VERSION=${AZURE_OPENAI_API_VERSION}
+
+    depends_on:
+      inngest:
+        condition: service_started
+      vector_db:
+        condition: service_started
+      neo4j:
+        condition: service_healthy
+      age_db:
+              condition: service_healthy
+  inngest:
+    image: inngest/inngest:latest
+    container_name: inngest_server
+    ports: ["9999:9999"]
+    restart: always
+
+    volumes:
+      - ./inngest.json:/inngest.json
+
+    environment:
+      - DATABASE_URL=postgres://inngest:password@db:5432/inngest?sslmode=disable # Inngest_db
+      - REDIS_URL=redis://redis:6379                                             # ingest_redis
+
+      - INNGEST_EVENT_KEY=${INNGEST_EVENT_KEY}
+      - INNGEST_SIGNING_KEY=${INNGEST_SIGNING_KEY}
+      - INNGEST_PORT=9999                                                        # configurable port
+
+    command: 
+      - "inngest"
+      - "start"
+      - "--config"
+      - "/inngest.json"
+      - "--postgres-uri"                                                         # specify external db
+      - "postgres://inngest:password@db:5432/inngest?sslmode=disable"
+      - "--redis-uri"
+      - "redis://redis:6379"                                                     # specify external db
+
+    depends_on:
+      - db
+      - redis
+
+  redis:
+    image: redis:7-alpine
+    container_name: inngest_redis
+    volumes:
+      - redis_data:/data
+
+  db:
+    image: postgres:15-alpine
+    container_name: inngest_db
+    environment:
+      - POSTGRES_USER=inngest
+      - POSTGRES_PASSWORD=password
+      - POSTGRES_DB=inngest
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+  
+  vector_db:
+    image: pgvector/pgvector:pg15
+    container_name: rag_vector_db
+    environment:
+      - POSTGRES_USER=rag_user
+      - POSTGRES_PASSWORD=rag_password
+      - POSTGRES_DB=rag_db
+    ports:
+      - "5433:5432"
+    volumes:
+      - vector_data:/var/lib/postgresql/data
+  neo4j:
+    image: neo4j:5-bullseye
+    container_name: neo4j_docker
+    ports:
+      - "7474:7474"   # browser
+      - "7687:7687"   # bolt
+    restart: always
+
+    environment:
+      - NEO4J_AUTH_FILE=/run/secrets/neo4j_auth_file
+      - NEO4J_PLUGINS=["apoc"]
+      - NEO4J_dbms_security_procedures_unrestricted=apoc.*
+      - NEO4J_dbms_security_procedures_allowlist=apoc.*
+
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+      - neo4j_conf:/config
+      - neo4j_plugins:/plugins
+      - neo4j_import:/import
+    secrets:
+      - neo4j_auth_file
+
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider localhost:7474 || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  age_db:
+    image: apache/age:latest
+    container_name: age_graph_db
+    environment:
+      POSTGRES_USER: age_user
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: age_db
+    ports:
+      - "5434:5432"
+    volumes:
+      - age_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/01_init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U age_user -d age_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+secrets:
+  neo4j_auth_file:
+    file: ./neo4j_auth.txt  # <username (neo4j) >/<password>
+
+
+volumes:
+  pg_data:
+  vector_data:
+  redis_data:
+  neo4j_data:
+  neo4j_logs:
+  neo4j_conf:
+  neo4j_plugins:
+  neo4j_import:
+  age_data:

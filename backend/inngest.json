@@ -1,0 +1,7 @@
+{
+    "register": true,
+    "poll_interval": 10,
+    "urls": [
+        {"url": "http://app_worker:3001/api/inngest"}
+    ]
+}
